@@ -5061,6 +5061,7 @@ dependencies = [
  "photocraft-format",
  "photocraft-io",
  "photocraft-ui-egui",
+ "serde_json",
  "tempfile",
 ]
 

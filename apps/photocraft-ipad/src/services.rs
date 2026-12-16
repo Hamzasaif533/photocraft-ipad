@@ -9,6 +9,9 @@ use photocraft_ui_egui::{FileDialogAnswer, FileStamp, Recoverable, Services};
 
 use crate::files::{Documents, Picker};
 
+/// Finished recovery writes: (document id, revision, result).
+type Completed = Vec<(u64, u64, Result<(), String>)>;
+
 fn guarded<T>(operation: &str, run: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).map_err(|_| format!("{operation} could not finish safely; your document remains open"))?
 }
@@ -22,6 +25,11 @@ pub fn make(documents: Documents, picker: Rc<RefCell<Picker>>) -> Services {
     let store = Rc::new(RefCell::new(RecoveryStore::new(private.join("recovery"))));
     let (s1, s2, s3, s4, s5) = (store.clone(), store.clone(), store.clone(), store.clone(), store);
     let recovery_dir = private.join("recovery");
+    // A flush (the app going to the background, `lifecycle.rs`) collects every finished write,
+    // including the timed autosave's; they are handed on to the next `autosave_results` poll,
+    // which the editor's autosave bookkeeping waits for.
+    let replay: Rc<RefCell<Completed>> = Rc::default();
+    let replay_out = replay.clone();
     Services {
         import: Some(Box::new(|name, bytes, options| {
             guarded("Open", || photocraft_io::import_with_options(name, bytes, options).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string()))
@@ -51,8 +59,18 @@ pub fn make(documents: Documents, picker: Rc<RefCell<Picker>>) -> Services {
         autosave: Some(Box::new(move |document, revision, path| {
             s1.try_borrow_mut().map_err(|_| "Recovery store is busy".to_owned())?.autosave_checked(document, revision, path.map(str::to_owned))
         })),
-        autosave_results: Some(Box::new(move || s2.try_borrow_mut().map(|mut s| s.take_completed()).unwrap_or_default())),
-        flush_autosaves: Some(Box::new(move || s3.try_borrow_mut().map(|mut s| s.flush()).unwrap_or_default())),
+        autosave_results: Some(Box::new(move || {
+            let mut done: Vec<_> = replay_out.try_borrow_mut().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default();
+            done.extend(s2.try_borrow_mut().map(|mut s| s.take_completed()).unwrap_or_default());
+            done
+        })),
+        flush_autosaves: Some(Box::new(move || {
+            let done = s3.try_borrow_mut().map(|mut s| s.flush()).unwrap_or_default();
+            if let Ok(mut r) = replay.try_borrow_mut() {
+                r.extend(done.iter().cloned());
+            }
+            done
+        })),
         discard_autosave: Some(Box::new(move |id| {
             if let Ok(mut store) = s4.try_borrow_mut() {
                 let _ = store.discard(id);

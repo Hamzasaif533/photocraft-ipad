@@ -18,6 +18,15 @@ The tested app source is commit `d762959ce0a73585fe990df1bb994b8ddafc37e3`. Buil
 
 This initial shell does not implement the iCloud/system document picker, Photos picker, Share/Open With, or system image clipboard. The normal editor's touch events are reused. Apple Pencil force/tilt, rotation, background suspension and memory limits require a real iPad test before treating the port as ready for daily use. Save work before changing apps.
 
+## Touch and Apple Pencil additions
+
+- **Palm rejection** (`apps/photocraft-ipad/src/palm.rs`): once the Pencil has touched, only the Pencil draws on the canvas. Fingers still use the interface, and a palm resting on the glass is ignored. It can be turned off in the start dialog.
+- **Finger gestures** (`gestures.rs`), with palm rejection on: two-finger tap undoes, three-finger tap redoes, one finger dragged on the canvas pans (as Space-drag does), and two fingers pinch to zoom.
+- **On-screen Alt, Shift and Space keys** (`keys.rs`) at the bottom left. Each stays down until tapped again, so Alt-tap sets the Clone Stamp source and Space-drag pans.
+- **Background snapshots** (`lifecycle.rs`): when the app leaves the foreground, every unsaved document gets a recovery snapshot, offered at the next launch if iPadOS closed the app.
+
+These are tested on a desktop (`cargo test -p photocraft-ipad --bin photocraft-ipad`) but not yet on an iPad.
+
 ## Checks available on Windows
 
 ```powershell
