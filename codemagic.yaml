@@ -1,0 +1,41 @@
+# Codemagic (codemagic.io): the same unsigned iPad device IPA as .github/workflows/ipad-native.yml,
+# for accounts whose GitHub Actions Macs are not available. Started by hand from the Codemagic
+# dashboard (no triggers), so pushing never spends build minutes.
+workflows:
+  ipad-device:
+    name: iPad device IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      vars:
+        CARGO_PROFILE_DEV_DEBUG: "0"
+        CARGO_PROFILE_TEST_DEBUG: "0"
+    cache:
+      cache_paths:
+        - $HOME/.cargo/registry
+        - $HOME/.cargo/git
+        - $CM_BUILD_DIR/target
+    scripts:
+      - name: Install the Rust toolchain
+        script: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          fi
+          echo "$HOME/.cargo/bin" >> "$CM_ENV_PATH" 2>/dev/null || true
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install 1.99.1 --profile minimal --component rustfmt
+          rustup override set 1.99.1
+          rustup target add aarch64-apple-ios
+      - name: Test the iPad shell (palm rejection, gestures, on-screen keys, file services)
+        script: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo fmt --package photocraft-ipad -- --check
+          python3 packaging/ipad/test_build.py
+          cargo test --locked -p photocraft-ipad --bin photocraft-ipad
+      - name: Build the native device IPA for personal signing
+        script: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          python3 packaging/ipad/build.py --output dist/ipad-device
+    artifacts:
+      - dist/ipad-device/*.ipa
+      - dist/ipad-device/build-report.json
