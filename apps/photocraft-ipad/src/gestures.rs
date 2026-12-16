@@ -4,6 +4,8 @@
 //! - Two-finger tap: Undo. Three-finger tap: Redo.
 //! - One finger dragged on the canvas pans the view, as holding Space and dragging does
 //!   (the Hand tool's temporary switch), so it pans exactly as the desktop app does.
+//! - One finger held still on the canvas right-clicks there (the canvas context menu). Off
+//!   the canvas, egui's own press-and-hold already right-clicks.
 //!
 //! Two-finger pinch is left to egui and the canvas (`wheel_nav`), which read the touch events
 //! this filter passes on unchanged.
@@ -14,6 +16,8 @@ use egui::{Event, Key, Modifiers, PointerButton, Pos2, TouchId, TouchPhase};
 const TAP_TIME: f64 = 0.35;
 /// A finger that moves further than this (points) is no tap; a single finger then pans.
 const SLOP: f32 = 10.0;
+/// A finger held still this long (seconds) right-clicks.
+const HOLD: f64 = 0.5;
 /// The most fingers a gesture follows.
 const MAX_FINGERS: usize = 10;
 
@@ -43,6 +47,8 @@ pub struct Gestures {
     moved: bool,
     /// One-finger pan in progress.
     panning: Option<Pan>,
+    /// This gesture's press-and-hold right-click has happened: the finger does nothing more.
+    held: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -69,6 +75,8 @@ impl Gestures {
     ) -> (Vec<Event>, Option<Action>) {
         let mut out = Vec::with_capacity(events.len());
         let mut action = None;
+        // A hold that ran out while no touch event came (the finger lay still).
+        self.check_hold(&mut out, now, modifiers);
         for event in events {
             let Event::Touch { id, phase, pos, force, .. } = &event else {
                 out.push(event);
@@ -114,7 +122,7 @@ impl Gestures {
                             pan.pos = pos;
                             out.push(Event::PointerMoved(pos));
                         }
-                    } else if far && self.down.len() == 1 && self.most == 1 {
+                    } else if far && !self.held && self.down.len() == 1 && self.most == 1 {
                         // Hold Space (unless the on-screen key already does) and drag: the Hand tool.
                         if !space_down {
                             out.push(space(true, modifiers));
@@ -148,13 +156,39 @@ impl Gestures {
                 }
             }
         }
+        self.check_hold(&mut out, now, modifiers);
         (out, action)
+    }
+
+    /// Seconds until a finger now lying still would right-click, so the app can wake for it
+    /// (no input arrives while a finger doesn't move).
+    pub fn wake_in(&self, now: f64) -> Option<f64> {
+        self.hold_pending().then(|| (HOLD - (now - self.started)).max(0.0))
+    }
+
+    fn hold_pending(&self) -> bool {
+        self.down.len() == 1 && self.most == 1 && !self.moved && !self.held && self.panning.is_none()
+    }
+
+    /// Right-click where a single finger has lain still for [`HOLD`].
+    fn check_hold(&mut self, out: &mut Vec<Event>, now: f64, modifiers: Modifiers) {
+        if !self.hold_pending() || now - self.started < HOLD {
+            return;
+        }
+        let Some(pos) = self.down.first().map(|c| c.pos) else { return };
+        self.held = true;
+        out.push(Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            out.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers });
+        }
+        out.push(Event::PointerGone);
     }
 
     fn reset(&mut self) {
         self.down.clear();
         self.most = 0;
         self.moved = false;
+        self.held = false;
     }
 
     /// Let go of the pan: the button, then Space if this filter pressed it.
@@ -232,6 +266,34 @@ mod tests {
         assert!(has_space(&out, false) && out.iter().any(|e| matches!(e, Event::PointerButton { pressed: false, .. })));
         let (_, action) = run(&mut g, 0.15, vec![f(1, End, 260.0), f(2, End, 400.0)]);
         assert_eq!(action, None, "a pan turned pinch is no tap");
+    }
+
+    fn right_clicks(events: &[Event]) -> usize {
+        events.iter().filter(|e| matches!(e, Event::PointerButton { button: PointerButton::Secondary, pressed: true, .. })).count()
+    }
+
+    #[test]
+    fn holding_one_finger_still_right_clicks_once() {
+        let mut g = Gestures::default();
+        let (out, _) = run(&mut g, 0.0, vec![f(1, Start, 200.0)]);
+        assert_eq!(right_clicks(&out), 0);
+        assert!(g.wake_in(0.1).is_some_and(|s| s > 0.0), "the app is woken for the hold");
+        let (out, _) = run(&mut g, 0.6, vec![]);
+        assert_eq!(right_clicks(&out), 1, "fires on a frame with no touch events");
+        let (out, action) = run(&mut g, 0.8, vec![f(1, Move, 260.0), f(1, End, 260.0)]);
+        assert_eq!(right_clicks(&out), 0, "once per hold");
+        assert!(!out.iter().any(|e| matches!(e, Event::Key { .. })), "and the finger no longer pans");
+        assert_eq!(action, None);
+    }
+
+    #[test]
+    fn a_moving_or_second_finger_is_no_hold() {
+        let mut g = Gestures::default();
+        run(&mut g, 0.0, vec![f(1, Start, 200.0), f(1, Move, 260.0)]);
+        assert_eq!(right_clicks(&run(&mut g, 1.0, vec![]).0), 0, "a pan");
+        run(&mut g, 1.1, vec![f(1, End, 260.0)]);
+        run(&mut g, 2.0, vec![f(2, Start, 200.0), f(3, Start, 300.0)]);
+        assert_eq!(right_clicks(&run(&mut g, 3.0, vec![]).0), 0, "two fingers");
     }
 
     #[test]

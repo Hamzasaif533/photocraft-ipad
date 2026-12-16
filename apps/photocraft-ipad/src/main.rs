@@ -130,6 +130,7 @@ impl eframe::App for IpadApp {
                     ui.checkbox(&mut self.palm.enabled, "Palm rejection: once Apple Pencil is used, only the Pencil draws on the canvas");
                     ui.label("Fingers still tap the interface. On the canvas: pinch to zoom, drag one finger to pan, tap with two fingers to undo and three to redo. Turn it off to paint with a finger again.");
                     ui.label("The Alt, Shift and Space keys at the bottom left stay down until you tap them again: Alt-tap sets the Clone Stamp source.");
+                    ui.label("Right-click: hold a finger still on the canvas or on a panel, or tap the Right-click key and then tap with the Pencil.");
                     if ui.add_sized([180.0, 44.0], egui::Button::new("Start editing")).clicked() {
                         self.show_help = false;
                     }
@@ -153,11 +154,15 @@ impl eframe::App for IpadApp {
             let navigate = self.palm.rejecting();
             let (events, action) = self.gestures.process(events, now, modifiers, navigate, self.keys.space, |pos| !on_ui(pos));
             input.events = events;
+            if let Some(wait) = self.gestures.wake_in(now) {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+            }
             if action.is_some() {
                 self.pending = action;
                 ctx.request_repaint();
             }
         }
+        self.keys.right_click(&mut input.events);
         self.inner.raw_input_hook(ctx, input);
     }
 

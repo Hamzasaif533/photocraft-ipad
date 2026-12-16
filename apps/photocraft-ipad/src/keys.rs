@@ -5,6 +5,9 @@
 //! selections, and holding Space drags with the Hand tool. Each key here is a toggle: tap it to
 //! hold the key down, tap again to let go. A held key is added to every input event, as a real
 //! keyboard's would be.
+//!
+//! The Right-click key makes the next tap, with the Pencil or a finger, a right-click (context
+//! menus), then lets go by itself.
 
 use egui::{Event, Modifiers, RawInput};
 use photocraft_ui_egui::i18n;
@@ -16,6 +19,10 @@ pub struct Keys {
     pub alt: bool,
     pub shift: bool,
     pub space: bool,
+    /// The next tap is a right-click.
+    pub right_click: bool,
+    /// A press turned into a right-click is down: its release turns too.
+    right_down: bool,
     /// Space as last sent to egui, so a toggle sends exactly one press or release.
     space_sent: bool,
     /// The modifiers a hardware keyboard holds (its last `ModifiersChanged`).
@@ -59,6 +66,25 @@ impl Keys {
         now
     }
 
+    /// Turn the next primary press and its release into a right-click when the Right-click key
+    /// is on, then let the key go. Runs on the finished events (after palm rejection and gestures).
+    pub fn right_click(&mut self, events: &mut [Event]) {
+        for event in events {
+            let Event::PointerButton { button, pressed, .. } = event else { continue };
+            if *button != egui::PointerButton::Primary {
+                continue;
+            }
+            if *pressed && self.right_click && !self.right_down {
+                *button = egui::PointerButton::Secondary;
+                self.right_down = true;
+            } else if !*pressed && self.right_down {
+                *button = egui::PointerButton::Secondary;
+                self.right_down = false;
+                self.right_click = false;
+            }
+        }
+    }
+
     /// The key bar, floating over the bottom left of the canvas area.
     pub fn show(&mut self, ctx: &egui::Context) {
         let size = egui::vec2(64.0, 44.0);
@@ -67,7 +93,8 @@ impl Keys {
             |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        for (label, on) in [("Alt", &mut self.alt), ("Shift", &mut self.shift), ("Space", &mut self.space)] {
+                        let keys = [("Alt", &mut self.alt), ("Shift", &mut self.shift), ("Space", &mut self.space), ("Right-click", &mut self.right_click)];
+                        for (label, on) in keys {
                             let button = egui::Button::new(i18n::t(label).to_owned()).selected(*on).min_size(size);
                             let response = ui.add(button).on_hover_text(i18n::t("Tap to hold the key down, tap again to let go").to_owned());
                             if response.clicked() {
@@ -100,6 +127,20 @@ mod tests {
         let mut input = RawInput::default();
         keys.apply(&mut input);
         assert!(input.events.iter().any(|e| matches!(e, Event::ModifiersChanged(m) if !m.alt)), "and come back up");
+    }
+
+    #[test]
+    fn the_right_click_key_turns_one_tap() {
+        let button = |pressed| Event::PointerButton { pos: egui::pos2(1.0, 1.0), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let secondary = |e: &Event| matches!(e, Event::PointerButton { button: egui::PointerButton::Secondary, .. });
+        let mut keys = Keys { right_click: true, ..Default::default() };
+        let mut events = vec![button(true), button(false)];
+        keys.right_click(&mut events);
+        assert!(events.iter().all(secondary), "press and release both right");
+        assert!(!keys.right_click, "the key lets go after one tap");
+        let mut events = vec![button(true), button(false)];
+        keys.right_click(&mut events);
+        assert!(!events.iter().any(secondary), "the next tap is a normal click");
     }
 
     #[test]
