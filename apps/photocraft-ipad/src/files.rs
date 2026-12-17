@@ -309,7 +309,7 @@ mod tests {
                 if let Some(state) = cc.wgpu_render_state.clone() {
                     inner.set_wgpu(state);
                 }
-                crate::IpadApp { inner, picker, show_help: true }
+                crate::IpadApp::new(inner, picker)
             });
             harness.state_mut().show_help = false;
             let context = harness.ctx.clone();

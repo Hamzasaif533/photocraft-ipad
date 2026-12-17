@@ -57,16 +57,7 @@ fn main() -> eframe::Result {
             if let Some(state) = cc.wgpu_render_state.clone() {
                 inner.set_wgpu(state);
             }
-            Ok(Box::new(IpadApp {
-                inner,
-                picker: ui_picker,
-                show_help: true,
-                palm: palm::PalmFilter::default(),
-                gestures: gestures::Gestures::default(),
-                keys: keys::Keys::default(),
-                snapshots: lifecycle::Snapshots::default(),
-                pending: None,
-            }))
+            Ok(Box::new(IpadApp::new(inner, ui_picker)))
         }),
     )
 }
@@ -85,6 +76,21 @@ struct IpadApp {
     snapshots: lifecycle::Snapshots,
     /// A gesture's command, run at the start of the next frame.
     pending: Option<gestures::Action>,
+}
+
+impl IpadApp {
+    fn new(inner: PhotocraftApp, picker: Rc<RefCell<files::Picker>>) -> Self {
+        Self {
+            inner,
+            picker,
+            show_help: true,
+            palm: palm::PalmFilter::default(),
+            gestures: gestures::Gestures::default(),
+            keys: keys::Keys::default(),
+            snapshots: lifecycle::Snapshots::default(),
+            pending: None,
+        }
+    }
 }
 
 impl eframe::App for IpadApp {
