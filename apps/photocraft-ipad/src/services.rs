@@ -2,10 +2,13 @@
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use photocraft_codecs::{ChannelLayout, EncodeOptions, Image};
+use photocraft_doc::Document;
 use photocraft_format::RecoveryStore;
-use photocraft_ui_egui::{FileDialogAnswer, FileStamp, Recoverable, Services};
+use photocraft_ui_egui::jobs_ui::SaveCtl;
+use photocraft_ui_egui::{ExportSettings, FileDialogAnswer, FileStamp, Recoverable, SaveFileFn, Services};
 
 use crate::files::{Documents, Picker};
 
@@ -16,9 +19,30 @@ fn guarded<T>(operation: &str, run: impl FnOnce() -> Result<T, String>) -> Resul
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).map_err(|_| format!("{operation} could not finish safely; your document remains open"))?
 }
 
+/// The share of a save's progress bar that encoding fills; writing fills the rest.
+const ENCODE_SHARE: f32 = 0.85;
+
+/// Encode and write on a worker thread, with progress and Cancel, so a large save doesn't freeze
+/// the app. Cancelling while encoding leaves the file as it was.
+fn save_file(documents: Documents) -> SaveFileFn {
+    Arc::new(move |document: &Document, path: &str, settings: &ExportSettings, ctl: &SaveCtl| {
+        ctl.progress(0.0, "Encoding");
+        let cancelled = || ctl.check().is_err();
+        let progress = |f: f32| ctl.progress(f * ENCODE_SHARE, "");
+        let interrupt = photocraft_raster::Interrupt::new(&cancelled, &progress);
+        let encoded = guarded("Save", || photocraft_io::export_with(document, path, &settings.io_options(), &interrupt).map_err(|e| e.to_string()))?;
+        ctl.commit()?;
+        ctl.progress(ENCODE_SHARE, "Writing");
+        documents.write_progress(Path::new(path), &encoded.bytes, &|f| ctl.progress(ENCODE_SHARE + (0.99 - ENCODE_SHARE) * f, ""))?;
+        ctl.progress(1.0, "");
+        Ok(encoded.warnings)
+    })
+}
+
 pub fn make(documents: Documents, picker: Rc<RefCell<Picker>>) -> Services {
     let read_root = documents.clone();
     let write_root = documents.clone();
+    let save_file = save_file(documents.clone());
     let private = documents.path().join(".photocraft-ipad");
     let prefs = private.join("preferences.json");
     let load_prefs = prefs.clone();
@@ -42,6 +66,10 @@ pub fn make(documents: Documents, picker: Rc<RefCell<Picker>>) -> Services {
             Err(_) => reply.send(Some(FileDialogAnswer::Unavailable("The file chooser is busy; try again".into()))),
         })),
         write: Some(Box::new(move |path, bytes| write_root.write(Path::new(path), bytes))),
+        save_file: Some(save_file),
+        // Pictures from Photos, Files, the pasteboard and drops (see `IpadApp::receive`).
+        inbox: Some(Arc::default()),
+        place_inbox: Some(Arc::default()),
         file_stamp: Some(Box::new(move |path| {
             let path = read_root.existing(Path::new(path)).ok()?;
             let metadata = std::fs::metadata(path).ok()?;

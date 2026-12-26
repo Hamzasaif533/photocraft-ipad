@@ -1,0 +1,26 @@
+[package]
+name = "photocraft-ipad-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "What the iPad shell needs from iPadOS beyond winit: drag and drop, the Photos and Files pickers, mouse, trackpad and keyboard input, and the Pencil's double tap"
+
+# An isolated `unsafe` helper crate, like `photocraft-tablet`: winit has no iPadOS drag and drop,
+# system pickers, mouse or hardware keyboard, and reaching UIKit needs Objective-C interop. Only
+# `src/ios.rs` and its module `input` allow `unsafe`; everything else is denied, and the iPad shell itself keeps `forbid(unsafe_code)`.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+
+# Pinned exactly, as in `photocraft-tablet`: review the diff before bumping.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "=0.6.4"
+block2 = "=0.6.2"
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFBase", "CFCGTypes"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSDictionary", "NSEnumerator", "NSError", "NSItemProvider", "NSNotification", "NSObject", "NSOperation", "NSProgress", "NSSet", "NSString", "NSURL", "NSValue"] }
+objc2-ui-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-uniform-type-identifiers", "UIApplication", "UICommand", "UIEvent", "UIFeedbackGenerator", "UIGestureRecognizer", "UIGestureRecognizerSubclass", "UIHoverGestureRecognizer", "UIImpactFeedbackGenerator", "UIKey", "UIKeyConstants", "UIKeyboardLayoutGuide", "UILayoutGuide", "UIPanGestureRecognizer", "UIPencilInteraction", "UIPinchGestureRecognizer", "UIPress", "UIPressesEvent", "UITextInput", "UITextInputTraits", "UITouch", "UITrackingLayoutGuide", "UIDocumentPickerViewController", "UIDragItem", "UIDragSession", "UIDropInteraction", "UIInteraction", "UIPasteboard", "UIResponder", "UIView", "UIViewController", "UIWindow"] }
+objc2-photos-ui = { version = "=0.3.2", default-features = false, features = ["std", "bitflags", "PHPicker"] }
+objc2-uniform-type-identifiers = { version = "=0.3.2", default-features = false, features = ["std", "UTType"] }

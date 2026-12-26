@@ -19,6 +19,9 @@ class IpadPackagingTests(unittest.TestCase):
         self.assertTrue(info['LSSupportsOpeningDocumentsInPlace'])
         self.assertEqual(len(info['UISupportedInterfaceOrientations~ipad']), 4)
         self.assertEqual(info['CFBundleSupportedPlatforms'], ['iPhoneOS'])
+        [types] = info['CFBundleDocumentTypes']
+        self.assertIn('com.adobe.photoshop-image', types['LSItemContentTypes'])
+        self.assertEqual(types['LSHandlerRank'], 'Alternate')
 
     def test_simulator_is_distinct_from_device(self):
         self.assertEqual(build.app_info('com.personal.photocraft.ipad', True)['CFBundleSupportedPlatforms'], ['iPhoneSimulator'])

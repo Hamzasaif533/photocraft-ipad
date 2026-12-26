@@ -13,17 +13,31 @@ The tested app source is commit `d762959ce0a73585fe990df1bb994b8ddafc37e3`. Buil
 - A separate `photocraft-ipad` executable, iPad-only app packaging, and an explicit Metal renderer.
 - The existing editor, PSD and image import/export, including the optional HEIC decoder enabled by default.
 - A native in-app file chooser for the app's sandboxed Documents folder, atomic saves, preferences and recovery snapshots.
-- Files integration: copy images into **Files → On My iPad → PhotoCraft**; open them through **File → Open**. Saves and exports appear in that folder and can be copied or shared using Files.
+- Files integration: copy images into **Files → On My iPad → PhotoCraft**; open them through **File → Open**, or add them as below. Saves and exports appear in that folder and can be copied or shared using Files.
 - A manual cloud Mac workflow that can compile a Simulator app and capture a screenshot, or compile an **unsigned** device IPA.
 
-This initial shell does not implement the iCloud/system document picker, Photos picker, Share/Open With, or system image clipboard. The normal editor's touch events are reused. Apple Pencil force/tilt, rotation, background suspension and memory limits require a real iPad test before treating the port as ready for daily use. Save work before changing apps.
+The shell does not implement copying images to other apps. The normal editor's touch events are reused. Apple Pencil force/tilt, rotation, background suspension and memory limits require a real iPad test before treating the port as ready for daily use. Save work before changing apps.
+
+## Adding pictures
+
+- **Drag and drop**: drag one or more pictures from Photos, Files or Safari (Split View, Slide Over or Stage Manager) onto PhotoCraft. On the canvas each becomes a new layer in Free Transform; elsewhere, or with no document open, it opens as a document.
+- **+** on the key bar: from Photos, from Files (iCloud Drive and other providers included), or Paste. With a document open the pictures become layers.
+- **Open in PhotoCraft** from the Files app or a share sheet. A file in PhotoCraft's own folder is opened where it is; any other is read, and Save then asks for a place in that folder. iPadOS offers this only when PhotoCraft is installed as an app of its own: inside LiveContainer it does not know PhotoCraft's file types.
+- **File → Open**, Place and other commands that read a file offer the Photos and Files pickers beside PhotoCraft's own folder.
+
+**Copy to iCloud or USB** (key bar, … menu, or the box in the Save chooser) saves the document in PhotoCraft's folder and then asks iPadOS where a copy goes. Later saves update PhotoCraft's own file, not the copy.
+
+winit has no drag and drop, system pickers, mouse, scrolling or hardware keyboard on iPadOS, so `crates/ipad-media` calls UIKit and PhotosUI. That needs `unsafe` Objective-C interop, kept to its `src/ios.rs` and `src/ios/input.rs` in the way `crates/tablet` does it for macOS and Windows; the iPad app itself still forbids `unsafe`. Photos are requested as JPEG when they are stored as HEIC, at most 20 at a time.
 
 ## Touch and Apple Pencil additions
 
-- **Palm rejection** (`apps/photocraft-ipad/src/palm.rs`): once the Pencil has touched, only the Pencil draws on the canvas. Fingers still use the interface, and a palm resting on the glass is ignored. It can be turned off in the start dialog.
-- **Finger gestures** (`gestures.rs`), with palm rejection on: two-finger tap undoes, three-finger tap redoes, one finger dragged on the canvas pans (as Space-drag does), and two fingers pinch to zoom.
-- **On-screen Alt, Shift and Space keys** (`keys.rs`) at the bottom left. Each stays down until tapped again, so Alt-tap sets the Clone Stamp source and Space-drag pans.
-- **Right-click**: hold one finger still on the canvas (`gestures.rs`; panels already right-click on press-and-hold), or tap the on-screen Right-click key and the next tap, with the Pencil or a finger, is a right-click.
+- **Palm rejection** (`apps/photocraft-ipad/src/palm.rs`): once the Pencil has touched, only the Pencil draws on the canvas. Fingers still use the interface, and a palm resting on the glass is ignored. It can be turned off in Help on the key bar, and both the setting and that a Pencil was used are remembered between launches.
+- **Finger gestures** (`gestures.rs`), with palm rejection on: two-finger tap undoes, three-finger tap redoes, one finger dragged on the canvas pans (as Space-drag does), and two fingers move and zoom the canvas together.
+- **Key bar** (`keys.rs`), a small pill: Ctrl, Alt, Shift and Space lock with a tap or hold while a finger rests on them, so Alt-tap sets the Clone Stamp source. Then the right-click key, Fit, Save, pictures, `Aa` for the on-screen keyboard (with a row of Esc, Tab, arrows and Enter) and a menu. Its place and whether it is folded are remembered.
+- **Connected keyboard, mouse and trackpad** (`hardware.rs`): shortcuts with ⌘ or Control, key repeat for arrows, hover, scroll, trackpad pinch and the secondary button. A mouse draws whatever palm rejection says.
+- **Text**: Return makes a new line, and Ctrl+C and Ctrl+V (⌘ on an Apple keyboard) share text with other apps. iPadOS may ask before a paste.
+- **Apple Pencil double tap** switches to the eraser and back, to the last tool, or to the Eyedropper, as chosen in Settings → Apple Pencil. It, Undo and Redo by finger answer with a light vibration on an iPad or Pencil that has one.
+- **Right-click**: hold one finger still on the canvas (`gestures.rs`; panels already right-click on press-and-hold), or tap the right-click key on the bar and the next tap, with the Pencil or on a panel, is a right-click. A hand settling on the glass within half a second of a stroke does neither.
 - **Background snapshots** (`lifecycle.rs`): when the app leaves the foreground, every unsaved document gets a recovery snapshot, offered at the next launch if iPadOS closed the app.
 
 These are tested on a desktop (`cargo test -p photocraft-ipad --bin photocraft-ipad`) but not yet on an iPad.

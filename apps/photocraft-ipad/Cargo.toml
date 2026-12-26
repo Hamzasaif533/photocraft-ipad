@@ -19,7 +19,10 @@ photocraft-ui-egui = { workspace = true }
 photocraft-engine = { workspace = true }
 photocraft-io = { workspace = true }
 photocraft-codecs = { workspace = true }
+photocraft-doc = { workspace = true }
+photocraft-raster = { workspace = true }
 photocraft-format = { workspace = true }
+photocraft-ipad-media = { workspace = true }
 log = { workspace = true }
 serde_json = { workspace = true }
 

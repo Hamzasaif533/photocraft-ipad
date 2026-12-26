@@ -16,6 +16,12 @@
 //!   pan keep working.
 //! - While the Pencil is down, finger touches are cancelled and ignored, so a palm that lands
 //!   during a stroke neither paints nor disturbs the stroke's pressure or the pinch state.
+//! - A mouse or trackpad, which winit reports as a touch without force, is told apart by the
+//!   caller and always draws, with the button it was pressed with. Its touches are kept from
+//!   egui, so they are never half of a pinch.
+//! - A touch iPadOS cancels (a system gesture took it over) lets the button go. egui-winit only
+//!   reports the pointer gone, after which egui believes the button is still down and the next
+//!   touch continues the old stroke from where it stopped.
 
 use egui::{Event, Modifiers, PointerButton, Pos2, TouchDeviceId, TouchId, TouchPhase};
 
@@ -24,6 +30,8 @@ use egui::{Event, Modifiers, PointerButton, Pos2, TouchDeviceId, TouchId, TouchP
 struct Driver {
     id: TouchId,
     pencil: bool,
+    button: PointerButton,
+    start: Pos2,
     pos: Pos2,
 }
 
@@ -37,13 +45,17 @@ struct Finger {
 
 /// The most finger touches remembered at once (the oldest is dropped first).
 const FINGERS: usize = 16;
+/// A press that moved less than this (points) is still a click to egui.
+const CLICK: f32 = 8.0;
+/// No widget is here.
+const OUTSIDE: Pos2 = Pos2::new(-10_000.0, -10_000.0);
 
 #[derive(Debug)]
 pub struct PalmFilter {
     /// Settings: when off, fingers paint like the Pencil once more.
     pub enabled: bool,
-    /// A Pencil has touched in this session.
-    pencil_seen: bool,
+    /// A Pencil has touched, now or in an earlier session (settings.rs).
+    pub pencil_seen: bool,
     /// The Pencil contact currently down.
     pencil: Option<TouchId>,
     /// The touch whose events become pointer events.
@@ -59,9 +71,21 @@ impl Default for PalmFilter {
 }
 
 impl PalmFilter {
+    /// The filter as an earlier session left it.
+    pub fn new(enabled: bool, pencil_seen: bool) -> Self {
+        Self { enabled, pencil_seen, ..Self::default() }
+    }
+
     /// Rewrite one frame's input events. `on_ui(pos)` is true where a finger may press: outside
-    /// the canvas, or over a window, menu or popup.
-    pub fn process(&mut self, events: Vec<Event>, modifiers: Modifiers, on_ui: impl Fn(Pos2) -> bool) -> Vec<Event> {
+    /// the canvas, or over a window, menu or popup. `mouse(id)` is the button of a touch made with
+    /// a mouse or trackpad.
+    pub fn process(
+        &mut self,
+        events: Vec<Event>,
+        modifiers: Modifiers,
+        on_ui: impl Fn(Pos2) -> bool,
+        mouse: impl Fn(TouchId) -> Option<PointerButton>,
+    ) -> Vec<Event> {
         let mut out = Vec::with_capacity(events.len());
         for event in events {
             match event {
@@ -69,8 +93,10 @@ impl PalmFilter {
                 Event::PointerMoved(_) | Event::PointerButton { .. } | Event::PointerGone => {}
                 Event::Touch { device_id, id, phase, pos, force } => {
                     let pencil = force.is_some() || self.pencil == Some(id);
-                    if pencil {
-                        self.pencil_touch(&mut out, Event::Touch { device_id, id, phase, pos, force }, modifiers);
+                    if let Some(button) = mouse(id).filter(|_| !pencil) {
+                        self.mouse_touch(&mut out, id, phase, pos, button, modifiers, &on_ui);
+                    } else if pencil {
+                        self.pencil_touch(&mut out, Event::Touch { device_id, id, phase, pos, force }, modifiers, &on_ui);
                     } else {
                         self.finger_touch(&mut out, Finger { device_id, id, pos }, phase, force, modifiers, &on_ui);
                     }
@@ -86,7 +112,48 @@ impl PalmFilter {
         self.enabled && self.pencil_seen
     }
 
-    fn pencil_touch(&mut self, out: &mut Vec<Event>, touch: Event, modifiers: Modifiers) {
+    /// Something is pressing: the pointer is where it says, not where a mouse hovers.
+    pub fn pressing(&self) -> bool {
+        self.driver.is_some()
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn mouse_touch(
+        &mut self,
+        out: &mut Vec<Event>,
+        id: TouchId,
+        phase: TouchPhase,
+        pos: Pos2,
+        button: PointerButton,
+        modifiers: Modifiers,
+        on_ui: &dyn Fn(Pos2) -> bool,
+    ) {
+        match phase {
+            TouchPhase::Start if self.driver.is_none() => {
+                out.push(Event::PointerMoved(pos));
+                out.push(Event::PointerButton { pos, button, pressed: true, modifiers });
+                self.driver = Some(Driver { id, pencil: false, button, start: pos, pos });
+            }
+            TouchPhase::Start => {}
+            TouchPhase::Move => {
+                if let Some(d) = self.driver.as_mut().filter(|d| d.id == id) {
+                    d.pos = pos;
+                    out.push(Event::PointerMoved(pos));
+                }
+            }
+            TouchPhase::End | TouchPhase::Cancel => {
+                let Some(d) = self.driver.take_if(|d| d.id == id) else { return };
+                if phase == TouchPhase::End {
+                    // The mouse is still there, hovering.
+                    out.push(Event::PointerButton { pos, button: d.button, pressed: false, modifiers });
+                } else {
+                    cancel(out, d, modifiers, on_ui);
+                }
+            }
+        }
+    }
+
+    fn pencil_touch(&mut self, out: &mut Vec<Event>, touch: Event, modifiers: Modifiers, on_ui: &dyn Fn(Pos2) -> bool) {
         let Event::Touch { id, phase, pos, .. } = touch else { return };
         match phase {
             TouchPhase::Start => {
@@ -101,12 +168,12 @@ impl PalmFilter {
                 }
                 // A finger driving the pointer lets go before the Pencil presses.
                 if let Some(d) = self.driver.take() {
-                    release(out, d.pos, modifiers);
+                    release(out, d.pos, d.button, modifiers);
                 }
                 out.push(touch);
                 out.push(Event::PointerMoved(pos));
                 out.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers });
-                self.driver = Some(Driver { id, pencil: true, pos });
+                self.driver = Some(Driver { id, pencil: true, button: PointerButton::Primary, start: pos, pos });
             }
             TouchPhase::Move => {
                 out.push(touch);
@@ -120,12 +187,11 @@ impl PalmFilter {
                     self.pencil = None;
                 }
                 out.push(touch);
-                if self.driver.is_some_and(|d| d.id == id) {
-                    self.driver = None;
+                if let Some(d) = self.driver.take_if(|d| d.id == id) {
                     if phase == TouchPhase::End {
-                        release(out, pos, modifiers);
+                        release(out, pos, d.button, modifiers);
                     } else {
-                        out.push(Event::PointerGone);
+                        cancel(out, d, modifiers, on_ui);
                     }
                 }
             }
@@ -153,7 +219,7 @@ impl PalmFilter {
                 if self.driver.is_none() && may_drive {
                     out.push(Event::PointerMoved(f.pos));
                     out.push(Event::PointerButton { pos: f.pos, button: PointerButton::Primary, pressed: true, modifiers });
-                    self.driver = Some(Driver { id: f.id, pencil: false, pos: f.pos });
+                    self.driver = Some(Driver { id: f.id, pencil: false, button: PointerButton::Primary, start: f.pos, pos: f.pos });
                 }
             }
             TouchPhase::Move => {
@@ -169,12 +235,11 @@ impl PalmFilter {
                 let Some(i) = known else { return };
                 self.fingers.remove(i);
                 out.push(touch(phase));
-                if self.driver.is_some_and(|d| d.id == f.id && !d.pencil) {
-                    self.driver = None;
+                if let Some(d) = self.driver.take_if(|d| d.id == f.id && !d.pencil) {
                     if phase == TouchPhase::End {
-                        release(out, f.pos, modifiers);
+                        release(out, f.pos, d.button, modifiers);
                     } else {
-                        out.push(Event::PointerGone);
+                        cancel(out, d, modifiers, on_ui);
                     }
                 }
             }
@@ -183,9 +248,20 @@ impl PalmFilter {
 }
 
 /// As egui-winit ends a touch: the button lets go and the pointer vanishes (no hover effects).
-fn release(out: &mut Vec<Event>, pos: Pos2, modifiers: Modifiers) {
-    out.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers });
+fn release(out: &mut Vec<Event>, pos: Pos2, button: PointerButton, modifiers: Modifiers) {
+    out.push(Event::PointerButton { pos, button, pressed: false, modifiers });
     out.push(Event::PointerGone);
+}
+
+/// A cancelled touch lets go where it last was. On the interface, one that hasn't moved would
+/// be a click there, so it is dragged off first, as a finger sliding off a button is.
+fn cancel(out: &mut Vec<Event>, d: Driver, modifiers: Modifiers, on_ui: &dyn Fn(Pos2) -> bool) {
+    if on_ui(d.pos) && d.start.distance(d.pos) < CLICK {
+        out.push(Event::PointerMoved(OUTSIDE));
+        release(out, OUTSIDE, d.button, modifiers);
+    } else {
+        release(out, d.pos, d.button, modifiers);
+    }
 }
 
 #[cfg(test)]
@@ -196,6 +272,8 @@ mod tests {
 
     const PENCIL: u64 = 1;
     const PALM: u64 = 2;
+    const MOUSE: u64 = 70;
+    const MOUSE_RIGHT: u64 = 71;
 
     fn t(id: u64, phase: TouchPhase, x: f32, force: Option<f32>) -> Event {
         Event::Touch { device_id: TouchDeviceId(7), id: TouchId(id), phase, pos: pos2(x, 100.0), force }
@@ -211,7 +289,27 @@ mod tests {
 
     /// The canvas is x >= 100; left of it is the tool bar.
     fn run(f: &mut PalmFilter, events: Vec<Event>) -> Vec<Event> {
-        f.process(events, Modifiers::NONE, |p| p.x < 100.0)
+        f.process(
+            events,
+            Modifiers::NONE,
+            |p| p.x < 100.0,
+            |id| match id.0 {
+                MOUSE => Some(PointerButton::Primary),
+                MOUSE_RIGHT => Some(PointerButton::Secondary),
+                _ => None,
+            },
+        )
+    }
+
+    #[test]
+    fn a_mouse_draws_after_the_pencil_was_used_and_keeps_its_button() {
+        let mut f = PalmFilter::new(true, true);
+        let out = run(&mut f, vec![finger(MOUSE, Start, 200.0), finger(MOUSE, Move, 240.0), finger(MOUSE, End, 250.0)]);
+        assert_eq!(presses(&out), vec![(200.0, true), (250.0, false)]);
+        assert!(!out.iter().any(|e| matches!(e, Event::Touch { .. } | Event::PointerGone)), "no finger to egui, and it goes on hovering");
+        assert!(presses(&run(&mut f, vec![finger(5, Start, 200.0), finger(5, End, 200.0)])).is_empty(), "fingers are still kept off");
+        let out = run(&mut f, vec![finger(MOUSE_RIGHT, Start, 200.0), finger(MOUSE_RIGHT, End, 200.0)]);
+        assert_eq!(out.iter().filter(|e| matches!(e, Event::PointerButton { button: PointerButton::Secondary, .. })).count(), 2);
     }
 
     fn presses(events: &[Event]) -> Vec<(f32, bool)> {
@@ -284,11 +382,23 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_pencil_ends_without_a_click() {
+    fn a_cancelled_stroke_lets_the_button_go_where_it_was() {
         let mut f = PalmFilter::default();
-        let out = run(&mut f, vec![pen(Start, 200.0), pen(Cancel, 200.0)]);
-        assert_eq!(presses(&out), vec![(200.0, true)]);
+        let out = run(&mut f, vec![pen(Start, 200.0), pen(Move, 230.0), pen(Cancel, 0.0)]);
+        assert_eq!(presses(&out), vec![(200.0, true), (230.0, false)], "the next stroke starts afresh");
         assert!(matches!(out.last(), Some(Event::PointerGone)));
+    }
+
+    #[test]
+    fn a_cancelled_tap_on_a_button_is_no_click() {
+        let mut f = PalmFilter::default();
+        for start in [pen(Start, 50.0), finger(9, Start, 50.0)] {
+            let Event::Touch { id, force, .. } = start else { continue };
+            let out = run(&mut f, vec![start, t(id.0, Cancel, 50.0, force)]);
+            let up = presses(&out);
+            assert_eq!(up.len(), 2, "pressed and let go");
+            assert!(up[1].0 < 0.0, "but not over the button");
+        }
     }
 
     #[test]

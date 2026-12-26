@@ -49,6 +49,13 @@ def app_info(bundle_id, simulator=False):
         'UIFileSharingEnabled': True,
         'LSSupportsOpeningDocumentsInPlace': True,
         'UIApplicationSupportsIndirectInputEvents': True,
+        # "Open in PhotoCraft" in the Files app and share sheets. Alternate: never the default app.
+        'CFBundleDocumentTypes': [{
+            'CFBundleTypeName': 'Image',
+            'CFBundleTypeRole': 'Editor',
+            'LSHandlerRank': 'Alternate',
+            'LSItemContentTypes': ['public.image', 'com.adobe.photoshop-image', 'com.adobe.photoshop-large-image', 'public.camera-raw-image'],
+        }],
         'UIStatusBarHidden': True,
         'UIViewControllerBasedStatusBarAppearance': False,
         'UIRequiresFullScreen': False,

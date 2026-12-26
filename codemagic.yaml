@@ -29,8 +29,9 @@ workflows:
       - name: Test the iPad shell (palm rejection, gestures, on-screen keys, file services)
         script: |
           export PATH="$HOME/.cargo/bin:$PATH"
-          cargo fmt --package photocraft-ipad -- --check
+          cargo fmt --package photocraft-ipad --package photocraft-ipad-media -- --check
           python3 packaging/ipad/test_build.py
+          cargo test --locked -p photocraft-ipad-media
           cargo test --locked -p photocraft-ipad --bin photocraft-ipad
       - name: Build the native device IPA for personal signing
         script: |

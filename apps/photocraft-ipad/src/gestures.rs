@@ -7,10 +7,12 @@
 //! - One finger held still on the canvas right-clicks there (the canvas context menu). Off
 //!   the canvas, egui's own press-and-hold already right-clicks.
 //!
-//! Two-finger pinch is left to egui and the canvas (`wheel_nav`), which read the touch events
-//! this filter passes on unchanged.
+//! - Two fingers move the canvas and zoom it at once. The pinch itself is left to egui and the
+//!   canvas (`wheel_nav`), which read the touch events this filter passes on unchanged; this
+//!   filter puts the pointer between the fingers, where the canvas zooms, and reports how far
+//!   they moved together ([`Gestures::take_pan`]).
 
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, TouchId, TouchPhase};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, TouchId, TouchPhase, Vec2};
 
 /// A tap's fingers all lift within this many seconds of the first landing.
 const TAP_TIME: f64 = 0.35;
@@ -18,6 +20,9 @@ const TAP_TIME: f64 = 0.35;
 const SLOP: f32 = 10.0;
 /// A finger held still this long (seconds) right-clicks.
 const HOLD: f64 = 0.5;
+/// A single touch landing this soon (seconds) after the Pencil lifted is the hand settling
+/// between strokes: it neither pans nor right-clicks. Taps with more fingers still count.
+const SETTLE: f64 = 0.5;
 /// The most fingers a gesture follows.
 const MAX_FINGERS: usize = 10;
 
@@ -49,6 +54,14 @@ pub struct Gestures {
     panning: Option<Pan>,
     /// This gesture's press-and-hold right-click has happened: the finger does nothing more.
     held: bool,
+    /// The gesture began right after a Pencil stroke ([`SETTLE`]).
+    resting: bool,
+    /// The point between two fingers that move the canvas.
+    middle: Option<Pos2>,
+    /// How far they moved it since the last [`Self::take_pan`].
+    pan: Vec2,
+    /// When the Pencil last touched.
+    pencil_at: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -85,9 +98,11 @@ impl Gestures {
             let (id, phase, pos, finger) = (*id, *phase, *pos, force.is_none());
             out.push(event);
             if !finger {
+                self.pencil_at = Some(now);
                 // The Pencil landed: whatever the fingers were doing is over.
                 if phase == TouchPhase::Start {
                     self.end_pan(&mut out, modifiers);
+                    self.end_navigation(&mut out);
                     self.reset();
                 }
                 continue;
@@ -100,6 +115,7 @@ impl Gestures {
                     if self.down.is_empty() {
                         self.reset();
                         self.started = now;
+                        self.resting = self.pencil_at.is_some_and(|t| now - t < SETTLE);
                     }
                     if self.down.len() < MAX_FINGERS {
                         self.down.push(Contact { id, start: pos, pos });
@@ -107,6 +123,7 @@ impl Gestures {
                     self.most = self.most.max(self.down.len());
                     // A second finger turns a pan into a pinch.
                     if self.down.len() > 1 {
+                        self.end_navigation(&mut out);
                         self.moved |= self.panning.is_some();
                         self.end_pan(&mut out, modifiers);
                     }
@@ -117,12 +134,22 @@ impl Gestures {
                     let far = c.start.distance(pos) > SLOP;
                     let start = c.start;
                     self.moved |= far;
+                    if let [a, b] = self.down.as_slice()
+                        && self.moved
+                        && self.most == 2
+                    {
+                        let middle = a.pos + (b.pos - a.pos) * 0.5;
+                        if let Some(last) = self.middle.replace(middle) {
+                            self.pan += middle - last;
+                        }
+                        out.push(Event::PointerMoved(middle));
+                    }
                     if let Some(pan) = self.panning.as_mut() {
                         if pan.id == id {
                             pan.pos = pos;
                             out.push(Event::PointerMoved(pos));
                         }
-                    } else if far && !self.held && self.down.len() == 1 && self.most == 1 {
+                    } else if far && !self.held && !self.resting && self.down.len() == 1 && self.most == 1 {
                         // Hold Space (unless the on-screen key already does) and drag: the Hand tool.
                         if !space_down {
                             out.push(space(true, modifiers));
@@ -136,6 +163,7 @@ impl Gestures {
                 TouchPhase::End | TouchPhase::Cancel => {
                     let Some(i) = self.down.iter().position(|c| c.id == id) else { continue };
                     self.down.remove(i);
+                    self.end_navigation(&mut out);
                     if phase == TouchPhase::Cancel {
                         self.moved = true;
                     }
@@ -160,6 +188,17 @@ impl Gestures {
         (out, action)
     }
 
+    /// How far two fingers moved the canvas since the last call, in points.
+    pub fn take_pan(&mut self) -> Vec2 {
+        std::mem::take(&mut self.pan)
+    }
+
+    fn end_navigation(&mut self, out: &mut Vec<Event>) {
+        if self.middle.take().is_some() {
+            out.push(Event::PointerGone);
+        }
+    }
+
     /// Seconds until a finger now lying still would right-click, so the app can wake for it
     /// (no input arrives while a finger doesn't move).
     pub fn wake_in(&self, now: f64) -> Option<f64> {
@@ -167,7 +206,7 @@ impl Gestures {
     }
 
     fn hold_pending(&self) -> bool {
-        self.down.len() == 1 && self.most == 1 && !self.moved && !self.held && self.panning.is_none()
+        self.down.len() == 1 && self.most == 1 && !self.moved && !self.held && !self.resting && self.panning.is_none()
     }
 
     /// Right-click where a single finger has lain still for [`HOLD`].
@@ -189,6 +228,7 @@ impl Gestures {
         self.most = 0;
         self.moved = false;
         self.held = false;
+        self.resting = false;
     }
 
     /// Let go of the pan: the button, then Space if this filter pressed it.
@@ -284,6 +324,39 @@ mod tests {
         assert_eq!(right_clicks(&out), 0, "once per hold");
         assert!(!out.iter().any(|e| matches!(e, Event::Key { .. })), "and the finger no longer pans");
         assert_eq!(action, None);
+    }
+
+    #[test]
+    fn two_fingers_move_the_canvas_and_point_between_them() {
+        let mut g = Gestures::default();
+        run(&mut g, 0.0, vec![f(1, Start, 200.0), f(2, Start, 300.0)]);
+        run(&mut g, 0.1, vec![f(1, Move, 220.0)]);
+        g.take_pan();
+        let (out, _) = run(&mut g, 0.2, vec![f(1, Move, 260.0), f(2, Move, 340.0)]);
+        assert_eq!(g.take_pan().x, 40.0, "both moved 40");
+        assert_eq!(g.take_pan(), Vec2::ZERO, "told once");
+        assert!(matches!(out.last(), Some(Event::PointerMoved(p)) if p.x == 300.0), "the canvas zooms here");
+        assert!(!out.iter().any(|e| matches!(e, Event::PointerButton { .. })), "and nothing is painted");
+        let (out, action) = run(&mut g, 0.3, vec![f(1, End, 260.0), f(2, Move, 400.0), f(2, End, 400.0)]);
+        assert_eq!((g.take_pan(), action), (Vec2::ZERO, None), "one finger left doesn't");
+        assert!(out.iter().any(|e| matches!(e, Event::PointerGone)));
+    }
+
+    #[test]
+    fn a_hand_settling_after_a_stroke_neither_pans_nor_right_clicks() {
+        let pencil = |phase| Event::Touch { device_id: TouchDeviceId(1), id: TouchId(9), phase, pos: pos2(200.0, 300.0), force: Some(0.4) };
+        let mut g = Gestures::default();
+        run(&mut g, 0.0, vec![pencil(Start), pencil(End)]);
+        run(&mut g, 0.2, vec![f(1, Start, 400.0)]);
+        assert_eq!(g.wake_in(0.3), None);
+        assert_eq!(right_clicks(&run(&mut g, 1.0, vec![]).0), 0, "the palm lies still");
+        let (out, _) = run(&mut g, 1.1, vec![f(1, Move, 440.0), f(1, End, 440.0)]);
+        assert!(!has_space(&out, true), "and slides without panning");
+        run(&mut g, 2.0, vec![pencil(Start), pencil(End)]);
+        run(&mut g, 2.1, vec![f(1, Start, 200.0), f(2, Start, 260.0)]);
+        assert_eq!(run(&mut g, 2.2, vec![f(1, End, 200.0), f(2, End, 260.0)]).1, Some(Action::Undo), "a quick undo still works");
+        run(&mut g, 3.0, vec![f(1, Start, 200.0)]);
+        assert_eq!(right_clicks(&run(&mut g, 3.6, vec![]).0), 1, "later holds right-click again");
     }
 
     #[test]
